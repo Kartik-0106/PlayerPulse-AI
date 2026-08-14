@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+data/raw/*
+data/processed/*
+artifacts/*
+logs/*
+mlruns/*
+mlartifacts/*
+.pytest_cache/
+.DS_Store
+*.egg-info/

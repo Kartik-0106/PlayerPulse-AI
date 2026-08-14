@@ -1,0 +1,109 @@
+version: "3.9"
+
+x-common-env: &common-env
+  ENV: production
+  LOG_LEVEL: INFO
+  RANDOM_SEED: 42
+  DATABASE_URL: postgresql+psycopg2://playerpulse:playerpulse@postgres:5432/playerpulse
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_EXPERIMENT_NAME: playerpulse-churn
+  MODEL_STAGE: Production
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: playerpulse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: playerpulse
+      POSTGRES_PASSWORD: playerpulse
+      POSTGRES_DB: playerpulse
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U playerpulse -d playerpulse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mlflow:
+    image: python:3.11-slim
+    container_name: playerpulse-mlflow
+    restart: unless-stopped
+    working_dir: /mlflow
+    command: >
+      sh -c "pip install --no-cache-dir mlflow==2.14.1 psycopg2-binary==2.9.9 &&
+             mlflow server --host 0.0.0.0 --port 5000
+             --backend-store-uri postgresql://playerpulse:playerpulse@postgres:5432/playerpulse
+             --default-artifact-root /mlruns"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlruns:/mlruns
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  trainer:
+    build:
+      context: .
+      dockerfile: Dockerfile.train
+    container_name: playerpulse-trainer
+    environment:
+      <<: *common-env
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - mlruns:/mlruns
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+    profiles: ["train"]   # run explicitly via: docker compose --profile train up trainer
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: playerpulse-api
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - mlruns:/mlruns
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    container_name: playerpulse-dashboard
+    restart: unless-stopped
+    environment:
+      <<: *common-env
+      API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./data:/app/data
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  mlruns:
